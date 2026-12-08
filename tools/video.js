@@ -5,7 +5,7 @@
 // 用法：node tools/video.js [--reel=teaser|interact] [--stills] [--shots=1,3] [--encode-only] [--jobs=4]
 //   --reel：哪一支（tools/reels/ 裡的檔名，預設 teaser）。鏡頭、天色、互動的時間點都寫在那裡
 //   --stills：每個鏡頭只拍開頭、中間、結尾三張，先看構圖（輸出在 review/video-stills/）
-//   --shots：只算某幾個鏡頭（從 1 起算），其他鏡頭沿用上次算好的畫格
+//   --shots：只算某幾個鏡頭（從 1 起算；多個時一樣平行算），其他鏡頭沿用上次算好的畫格
 //   --encode-only：不算圖，直接用上次的畫格重新接（改淡化或環境聲時用）
 //   --jobs：同時開幾個瀏覽器（預設 CPU 核心數；沒有顯示卡時 SwiftShader 一個瀏覽器只用得到一顆核心）
 //   --scale：算圖倍率；2 = 以兩倍解析度算再縮小（反鋸齒更細，時間約四倍）
@@ -43,8 +43,12 @@ const shotDir = (i) => path.join(FRAMES, `shot${i + 1}`);
 const ease = (x) => x * x * (3 - 2 * x);
 const lerp = (a, b, s) => a.map((v, i) => v + (b[i] - v) * s);
 function camAt(shot, s) {
-  if (!shot.a) return null; // 玩家視角
   const k = ease(s);
+  if (shot.orbit) { // 繞著 c 轉：角度 0 在 c 的正南方（+z），正值往東
+    const o = shot.orbit, a = o.a[0] + (o.a[1] - o.a[0]) * k;
+    return { pos: [o.c[0] + Math.sin(a) * o.r, o.y, o.c[2] + Math.cos(a) * o.r], look: o.look, fov: o.fov };
+  }
+  if (!shot.a) return null; // 玩家視角
   return { pos: lerp(shot.a.pos, shot.b.pos, k), look: lerp(shot.a.look, shot.b.look, k), fov: shot.a.fov + (shot.b.fov - shot.a.fov) * k };
 }
 const nightAt = (shot, s) => (Array.isArray(shot.n) ? shot.n[0] + (shot.n[1] - shot.n[0]) * ease(s) : shot.n);
@@ -104,10 +108,28 @@ async function standBy(page, shot) {
     p.anchor = null; p.eyeTarget = null; p.frozen = false; p.enabled = true;
     p.vel.set(0, 0); p.keys.clear();
     o.camera.fov = 68; o.camera.updateProjectionMatrix();
+    if (spec.at) { p.pos.x = spec.at[0]; p.pos.z = spec.at[1]; return; }
     const t = it.targets.find((x) => x.id === spec.target);
     const tp = typeof t.pos === 'function' ? t.pos(o.camera.position) : t.pos;
     p.pos.x = tp.x + spec.off[0]; p.pos.z = tp.z + spec.off[1];
   }, shot.face);
+}
+// 自由運鏡的鏡頭開始前：從上一個互動起身，關掉注視（物件不會發亮）
+async function release(page) {
+  await page.evaluate(() => {
+    const o = window.__onsen, p = o.player;
+    if (o.interact.mode) o.interact.trigger('stand');
+    p.anchor = null; p.eyeTarget = null; p.enabled = false;
+  });
+}
+// pan：[[秒, 偏航, 俯仰], ...]，從第一個關鍵格起，把視線在關鍵格之間緩入緩出地移動（相對第一個關鍵格當下的視線）
+function panAt(pan, t) {
+  if (!pan || t < pan[0][0]) return null;
+  let i = 0;
+  while (i < pan.length - 1 && t >= pan[i + 1][0]) i++;
+  const a = pan[i], b = pan[Math.min(i + 1, pan.length - 1)];
+  const k = b === a ? 1 : ease(Math.min(1, (t - a[0]) / (b[0] - a[0])));
+  return [a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
 }
 // 看著目標（等視線高度穩定之後再算）
 async function faceTarget(page, shot) {
@@ -148,7 +170,7 @@ async function render() {
       fs.mkdirSync(dir, { recursive: true });
       const stepArgs = (s, draw) => [camAt(shot, s), nightAt(shot, s), draw];
       if (shot.face) await standBy(page, shot);
-      else await page.evaluate(() => { window.__onsen.player.enabled = false; }); // 不判定注視：物件不會發亮
+      else await release(page);
       // 先空跑一秒（不畫），讓燈光的淡入淡出、視線高度、上一個互動的收尾等穩定下來
       for (let i = 0; i < 10; i++) await page.evaluate((a) => window.__onsen.step(0.1, ...a), stepArgs(0, false));
       if (shot.face) {
@@ -173,6 +195,14 @@ async function render() {
               o.player.enabled = false; // 觸發之後不再判定注視：互動結束時物件不會又亮起來
             }
           }, events.get(f));
+        }
+        const pan = panAt(shot.pan, f / FPS);
+        if (pan) {
+          await page.evaluate((pan, si) => {
+            const p = window.__onsen.player;
+            if (!window.__panBase || window.__panBase.si !== si) window.__panBase = { si, yaw: p.yaw, pitch: p.pitch };
+            p.yaw = window.__panBase.yaw + pan[0]; p.pitch = window.__panBase.pitch + pan[1];
+          }, pan, si);
         }
         const draw = !want || want.has(f); // 靜態圖：中間的格照樣推進、只是不畫
         await page.evaluate((dt, a) => window.__onsen.step(dt, ...a), f === 0 ? 0 : dt, stepArgs(s, draw));
@@ -282,19 +312,19 @@ function encode() {
 // 正式算圖：一個鏡頭一個瀏覽器，最多同時 JOBS 個。
 // 鏡頭內的時間要連續（流星、燈光淡入、互動動畫都靠累積的時間），所以只按鏡頭分，不把一個鏡頭切開。
 async function renderParallel() {
-  const queue = SHOTS.map((_, i) => i);
+  const queue = SHOTS.map((_, i) => i).filter((i) => !ONLY || ONLY.includes(i + 1));
   const run = (i) => new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [__filename, `--shots=${i + 1}`, '--no-encode', ...args.filter((a) => !a.startsWith('--shots='))], { stdio: 'inherit' });
     child.on('exit', (code) => (code ? reject(new Error(`shot ${i + 1} exited with ${code}`)) : resolve()));
   });
   const worker = async () => { while (queue.length) await run(queue.shift()); };
-  await Promise.all(Array.from({ length: Math.min(JOBS, SHOTS.length) }, worker));
+  await Promise.all(Array.from({ length: Math.min(JOBS, queue.length) }, worker));
 }
 
 (async () => {
   fs.mkdirSync(REVIEW, { recursive: true });
   if (args.includes('--encode-only')) return encode();
-  if (STILLS || ONLY) await render();
+  if (STILLS || (ONLY && ONLY.length === 1)) await render();
   else await renderParallel();
   if (!STILLS && !args.includes('--no-encode')) encode();
 })().catch((e) => { console.error(e); process.exit(1); });
