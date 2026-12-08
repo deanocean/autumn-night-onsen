@@ -188,11 +188,21 @@ async function warmUp() {
   renderer.render(scene, camera);
 }
 
-function frame() {
-  const dt = Math.min(clock.getDelta(), 0.05);
+// 錄影（tools/video.js）：呼叫 __onsen.step() 後主迴圈不再自己前進，改由外部每次指定一格的時間步長與相機。
+// 這樣軟體算圖一格要好幾秒也不影響影片的順暢度。平常不會用到。
+let filmCam = null; // null = 一般遊玩；{ pos, look, fov } = 錄影中
+const FILM_LOOK = new THREE.Vector3();
+
+function tick(dt) {
   G.uTime.value += dt;
   player.update(dt);
   views.update(dt);
+  if (filmCam) {
+    const c = filmCam;
+    camera.position.fromArray(c.pos);
+    camera.lookAt(FILM_LOOK.fromArray(c.look));
+    if (c.fov && camera.fov !== c.fov) { camera.fov = c.fov; camera.updateProjectionMatrix(); }
+  }
   if (player.wading) water.wade(player.pos.x, player.pos.z, Math.hypot(player.vel.x, player.vel.y));
   water.update(dt);
   dayNight.update(dt);
@@ -203,11 +213,23 @@ function frame() {
   guides.update(player, camera);
   if (dev) dev.update();
   renderer.render(scene, guides.top ? guides.topCam : camera);
+}
+
+function frame() {
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (!filmCam) tick(dt);
   requestAnimationFrame(frame);
 }
 
+// 錄影用：前進 dt 秒並畫一格。cam = { pos: [x,y,z], look: [x,y,z], fov }；night 給值時直接停在該天色（0～1）
+function step(dt, cam, night) {
+  filmCam = cam;
+  if (night !== undefined) dayNight.scrub(night);
+  tick(dt);
+}
+
 // 供自動檢查使用
-window.__onsen = { toggleDev, get dev() { return dev; }, player, views, scene, camera, renderer, G, dayNight, guides, lights, sky, vista, trees, props, water, interact, audio, ready: false };
+window.__onsen = { step, toggleDev, get dev() { return dev; }, player, views, scene, camera, renderer, G, dayNight, guides, lights, sky, vista, trees, props, water, interact, audio, ready: false };
 
 // 準備中：貼圖還在下載時加上百分比（數字不必翻譯），到齊後編譯 shader 的那幾秒只顯示「準備中…」
 const showStart = () => {

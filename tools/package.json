@@ -1,6 +1,9 @@
 {
   "name": "onsen-tools",
   "private": true,
-  "description": "開發用工具：無頭 Chrome 截圖。不屬於網站本體。",
-  "dependencies": { "puppeteer-core": "^19.11.1" }
+  "description": "開發用工具：無頭 Chrome 截圖與錄影。不屬於網站本體。three 是給連不上 CDN 的環境（雲端）用的本地副本。",
+  "dependencies": {
+    "puppeteer-core": "^19.11.1",
+    "three": "0.170.0"
+  }
 }

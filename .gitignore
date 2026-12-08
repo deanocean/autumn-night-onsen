@@ -1,5 +1,6 @@
 tools/node_modules/
 tools/shots/
+tools/frames/
 tools/package-lock.json
 .DS_Store
 review/

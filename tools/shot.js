@@ -5,18 +5,12 @@
 //   yaw 0 朝北（-z，山谷），Math.PI 朝南（湯屋）；pitch 正值仰、負值俯。
 //   不給視角時拍預設的五張。輸出在 tools/shots/（不進版本庫），檔名是「名稱-時段.jpg」（白天不加；名稱已以時段結尾也不加）。
 //   每次執行會先刪掉 tools/shots/ 裡超過兩小時的舊檔，資料夾只留這一輪工作的圖；要長期保留的請另存到別處。
-const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const puppeteer = require('puppeteer-core');
+const { wait, openScene } = require('./browser.js');
 
-const ROOT = path.resolve(__dirname, '..');
 const OUT = path.join(__dirname, 'shots');
 const KEEP_MS = 2 * 60 * 60 * 1000; // 舊圖保留多久
-const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json',
-  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.svg': 'image/svg+xml',
-  '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.ogg': 'audio/ogg', '.wav': 'audio/wav' };
 
 const DEFAULTS = [
   ['start', -5.2, 10.1, 0.12, -0.04],
@@ -44,23 +38,7 @@ let views = args.filter((s) => !s.startsWith('--')).map((s) => {
 });
 if (!views.length) views = DEFAULTS;
 
-const server = http.createServer((req, res) => {
-  let p = decodeURIComponent(req.url.split('?')[0]);
-  if (p.endsWith('/')) p += 'index.html';
-  const file = path.join(ROOT, p);
-  if (!file.startsWith(ROOT)) { res.writeHead(403); return res.end(); }
-  fs.readFile(file, (err, data) => {
-    if (err) { res.writeHead(404); return res.end(); }
-    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' });
-    res.end(data);
-  });
-});
-
-const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-
 (async () => {
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  const url = `http://127.0.0.1:${server.address().port}/`;
   fs.mkdirSync(OUT, { recursive: true });
   // 清掉舊圖：不是整個清空，因為白天與夜晚要分兩次執行，得讓前一次的圖留著對照
   const cutoff = Date.now() - KEEP_MS;
@@ -68,22 +46,9 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     const p = path.join(OUT, name);
     if (fs.statSync(p).mtimeMs < cutoff) fs.rmSync(p, { recursive: true, force: true });
   }
-  const browser = await puppeteer.launch({
-    executablePath: CHROME, headless: 'new',
-    args: ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist', `--window-size=${W},${H}`],
-    defaultViewport: { width: W, height: H, deviceScaleFactor: 2 },
-  });
+  const scene = await openScene({ w: W, h: H, lang: LANG });
   try {
-    const page = await browser.newPage();
-    page.on('console', (m) => { if (m.type() === 'error' && !/favicon/.test(m.location().url || '')) console.log('console error:', m.text(), m.location().url || ''); });
-    page.on('pageerror', (e) => console.log('pageerror:', e.message));
-    // 截圖時不要鎖定滑鼠：無頭 Chrome 的滑鼠鎖定會把使用者真正的游標拉來拉去
-    await page.evaluateOnNewDocument((l) => {
-      Element.prototype.requestPointerLock = () => {};
-      try { localStorage.setItem('onsen-lang', l); } catch (_) { /* 無妨 */ }
-    }, LANG);
-    await page.goto(url, { waitUntil: 'networkidle0', timeout: 60000 });
-    await page.waitForFunction(() => window.__onsen && window.__onsen.ready, { timeout: 60000 });
+    const { page } = scene;
     if (intro) {
       if (evalCode) { await page.evaluate(evalCode); await wait(300); }
       const file = path.join(OUT, `intro-${LANG}.jpg`);
@@ -93,7 +58,8 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     }
     await page.click('#start');
     await wait(1500);
-    if (phase !== 'day') { await page.evaluate((p) => window.__onsen.dayNight.set(p), phase); await wait(7500); }
+    // 直接跳到該時段（沒有顯示卡時一秒只畫幾格，等過渡走完要很久）
+    if (phase !== 'day') { await page.evaluate((p) => window.__onsen.dayNight.set(p, true), phase); await wait(500); }
     if (evalCode) { const r = await page.evaluate(evalCode); if (r !== undefined) console.log('eval:', JSON.stringify(r)); await wait(300); }
     if (top) await page.evaluate(() => window.__onsen.guides.setTop(true));
     for (const [name, x, z, yaw, pitch] of views) {
@@ -109,7 +75,6 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
       console.log('saved', file);
     }
   } finally {
-    await browser.close();
-    server.close();
+    await scene.close();
   }
 })().catch((e) => { console.error(e); process.exit(1); });
