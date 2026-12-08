@@ -27,8 +27,10 @@
   - `--eval=程式碼` 會在拍照前於頁面內執行，例如熄燈、`__onsen.camera.fov=24` 拉長焦看小物、`__onsen.toggleDev()` 開開發者面板。拍高處用 `__onsen.views.set(0～4)`（觀景點）或 `__onsen.player.eye=__onsen.player.eyeTarget=高度`。
   - 輸出在 `tools/shots/`，不進版本庫；每次執行會自動刪掉超過兩小時的舊檔，要留的圖請另存。原圖是 3200×1800，檢視前先用 `sips -Z 1300` 縮小。
   - 改完畫面相關的東西一定要自己拍照檢查，白天、黃昏、夜晚都看；終端若印出 `pageerror`／`console error` 代表程式壞了。
-- **展示短片**：`node tools/video.js [--stills] [--shots=1,3] [--encode-only]`。逐格算圖（主迴圈由 `main.js` 的 `__onsen.step()` 一格一格推進，每格固定 1/30 秒），三個鏡頭各開一個瀏覽器同時算，再用 ffmpeg 接成 `review/onsen-teaser.mp4`（1920×1080、15 秒、含環境聲）。鏡頭、天色、流星軌跡寫在檔內的 `SHOTS`；`--stills` 每個鏡頭只拍頭、中、尾三張先看構圖。畫格在 `tools/frames/`（不進版本庫）。
-  - 雲端環境沒有顯示卡（SwiftShader，一格 7～16 秒，全片約 45 分鐘），也連不上 jsdelivr：`tools/browser.js` 會改從 `tools/node_modules/three` 供應 three。
+- **展示短片**：`node tools/video.js --reel=teaser|interact [--stills] [--shots=1,3] [--encode-only]`。逐格算圖（主迴圈由 `main.js` 的 `__onsen.step()` 一格一格推進，每格固定 1/30 秒），一個鏡頭一個瀏覽器同時算（最多 CPU 核心數個），再用 ffmpeg 接成 `review/onsen-<reel>.mp4`（1920×1080）。
+  - 鏡頭表在 `tools/reels/`：`teaser.js`（9A，自由運鏡、環境聲由 ffmpeg 混）、`interact.js`（9B，第一人稱、在指定秒數觸發互動，聲音是遊戲自己的音訊程式在 OfflineAudioContext 裡算的）。
+  - `--stills` 每個鏡頭只拍幾張先看構圖（預設頭、中、尾，鏡頭可用 `stills` 指定秒數）。畫格與每個鏡頭的聲音在 `tools/frames/<reel>/`（不進版本庫）。
+  - 雲端環境沒有顯示卡（SwiftShader，一格 7～16 秒，一支約 45～60 分鐘），也連不上 jsdelivr：`tools/browser.js` 會改從 `tools/node_modules/three` 供應 three。
 - **要給使用者看的截圖放在專案的 `review/`**（不進版本庫）。放在專案外的暫存資料夾，使用者打不開。review/ 是給使用者當下看的，不長期保留；製作紀錄與 CLAUDE.md 不引用截圖，畫面上改了什麼用文字寫清楚。
 - **README 的預覽圖**在 `docs/screenshots/`（進版本庫）。畫面改了要重拍時沿用同檔名，視角與縮圖參數記在製作紀錄的「README 與預覽圖」。
 - **看遠景的構圖**：`node tools/pano.js [--map=半徑]`。不開瀏覽器，直接用 `terrain.js` 畫出從望景台看的山形剪影 `pano.png` 與俯視地圖 `map.png`，約 5 秒。調山脊、水域、聚落位置時先用它，定案再用 shot.js。
@@ -76,6 +78,7 @@
 - [x] 7C 池緣（岩床、石腳沒入水裡）與望樓（寶形＋朱欄）
 - [x] 8A 線上版貼圖晚到：等貼圖到齊才開放進場（按鈕顯示百分比）、貼圖重新編碼 37 → 18 MB
 - [x] 9A 展示短片（X 用，橫式 15 秒、無字幕）：`tools/video.js`
+- [x] 9B 互動展示短片（紅葉、舀水、牛奶、足湯、壺湯、躺椅，約 18 秒）：`tools/reels/interact.js`
 
 目前沒有進行中的段落。之後有新的修改，先提企劃再開新的一段。
 
@@ -87,7 +90,7 @@
 | `js/env.js` | 共用狀態 `G`（時間、太陽、環境光、night、燈具位置等 uniform） |
 | `js/shaders.js` | 表面材質：在標準材質上注入 ROCK／GROUND／BASIN／STONE／WOOD／ROOF（杮葺）／KAWARA（本瓦）／ROKUSHO（緑青銅板）／PLASTER／BAMBOO／BARK 表面函式。ROCK／GROUND／STONE／WOOD／PLASTER 的近看細節來自 `textures/` 的實拍貼圖（三向投影，不需 UV），苔、濕潤、風化、木板接縫由程序雜訊疊加；貼圖尺寸在 `TEXTURES`、色調在 `TUNE` |
 | `textures/` | Poly Haven 的 CC0 PBR 貼圖（每組 diff／nor／rough；顏色與粗糙度是 WebP、法線是 JPG），來源與備選見 `textures/README.md`；重新編碼用 `tools/tex-prep.py` |
-| `tools/` | 開發用工具（截圖 `shot.js`、展示短片 `video.js`（共用 `browser.js`）、效能 `perf.js`、遠景構圖預覽 `pano.js`、音檔前處理、貼圖轉檔 `tex-prep.py`），不屬於網站本體 |
+| `tools/` | 開發用工具（截圖 `shot.js`、展示短片 `video.js`（鏡頭表在 `reels/`，共用 `browser.js`）、效能 `perf.js`、遠景構圖預覽 `pano.js`、音檔前處理、貼圖轉檔 `tex-prep.py`），不屬於網站本體 |
 | `docs/製作紀錄.md` | 已完成各階段的詳細紀錄，平常不必讀 |
 | `js/world.js` | 地形、岩石、湯屋（本瓦屋頂、唐破風、望樓、高欄、簷下提燈）、東屋、望景台、竹垣、簷下吊燈籠與入口提燈 |
 | `js/props.js` | 石燈籠、行燈、足元灯、檜木桶與小凳、鹿威し、牛奶。零件用 `Batch` 依材質合併成少數 mesh；會動或可互動的部分保持獨立 |
@@ -107,7 +110,7 @@
 | `js/interact.js` | 互動：注視判定、微亮、提示與說明、各項互動的動畫、鹿威し循環、水珠粒子、飄落的葉子；在動畫的時間點呼叫 `audio` |
 | `js/audio.js` | 聲音：環境聲循環、依日夜與泡湯狀態混音、腳步（依走過的距離與腳下材質）、各互動的短音、靜音 |
 | `audio/` | Freesound 的 CC0 錄音處理成的 AAC（.m4a），來源與格式約定見 `audio/README.md`；重做用 `tools/audio-prep.py` |
-| `js/main.js` | 組裝與主迴圈；`__onsen.step()` 給錄影用（暫停自動迴圈、外部指定時間步長與相機） |
+| `js/main.js` | 組裝與主迴圈；`__onsen.step()` 給錄影用（暫停自動迴圈、外部指定時間步長、相機與天色，可只推進不畫） |
 | `js/dev.js` | 開發者面板（` 鍵）：效能數字、顯示開關、時刻、天色與光、天空、燈火、遠景、水與蒸氣、相機與移動、聲音；複製變更、全部還原 |
 
 ## 技術備註

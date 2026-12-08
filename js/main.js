@@ -190,10 +190,11 @@ async function warmUp() {
 
 // 錄影（tools/video.js）：呼叫 __onsen.step() 後主迴圈不再自己前進，改由外部每次指定一格的時間步長與相機。
 // 這樣軟體算圖一格要好幾秒也不影響影片的順暢度。平常不會用到。
-let filmCam = null; // null = 一般遊玩；{ pos, look, fov } = 錄影中
+let film = false;    // 錄影中：主迴圈不自己前進
+let filmCam = null;  // 錄影時指定的相機 { pos, look, fov }；null = 由玩家（第一人稱）控制
 const FILM_LOOK = new THREE.Vector3();
 
-function tick(dt) {
+function tick(dt, draw = true) {
   G.uTime.value += dt;
   player.update(dt);
   views.update(dt);
@@ -212,20 +213,22 @@ function tick(dt) {
   audio.update(dt, interact.mode === 'soak' || interact.mode === 'tsubo');
   guides.update(player, camera);
   if (dev) dev.update();
-  renderer.render(scene, guides.top ? guides.topCam : camera);
+  if (draw) renderer.render(scene, guides.top ? guides.topCam : camera);
 }
 
 function frame() {
   const dt = Math.min(clock.getDelta(), 0.05);
-  if (!filmCam) tick(dt);
+  if (!film) tick(dt);
   requestAnimationFrame(frame);
 }
 
-// 錄影用：前進 dt 秒並畫一格。cam = { pos: [x,y,z], look: [x,y,z], fov }；night 給值時直接停在該天色（0～1）
-function step(dt, cam, night) {
+// 錄影用：前進 dt 秒並畫一格。cam = { pos: [x,y,z], look: [x,y,z], fov }，不給時由玩家控制相機；
+// night 給值時直接停在該天色（0～1）；draw = false 時只推進不畫（拍靜態圖時跳過中間的格）
+function step(dt, cam = null, night, draw = true) {
+  film = true;
   filmCam = cam;
-  if (night !== undefined) dayNight.scrub(night);
-  tick(dt);
+  if (night !== undefined && night !== null) dayNight.scrub(night);
+  tick(dt, draw);
 }
 
 // 供自動檢查使用

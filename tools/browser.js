@@ -49,7 +49,8 @@ async function serveThreeLocally(page) {
 }
 
 // 開瀏覽器、載入場景、等暖機完成（還沒按開始）。回傳 { browser, page, server }，用完呼叫 close()。
-async function openScene({ w, h, scale = 2, lang = 'zh' }) {
+// init(initArg)：在頁面任何程式執行前先執行（例如把 AudioContext 換掉）
+async function openScene({ w, h, scale = 2, lang = 'zh', init, initArg }) {
   const server = await startServer();
   const url = `http://127.0.0.1:${server.address().port}/`;
   const browser = await puppeteer.launch({
@@ -67,6 +68,7 @@ async function openScene({ w, h, scale = 2, lang = 'zh' }) {
     Element.prototype.requestPointerLock = () => {};
     try { localStorage.setItem('onsen-lang', l); } catch (_) { /* 無妨 */ }
   }, lang);
+  if (init) await page.evaluateOnNewDocument(init, initArg);
   // 沒有顯示卡時暖機要一兩分鐘
   await page.goto(url, { waitUntil: 'load', timeout: 180000 });
   await page.waitForFunction(() => window.__onsen && window.__onsen.ready, { timeout: 300000, polling: 1000 });

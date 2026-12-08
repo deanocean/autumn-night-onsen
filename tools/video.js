@@ -2,93 +2,180 @@
 // 不是錄螢幕：主迴圈改由這支程式一格一格推進（main.js 的 __onsen.step），每格固定前進 1/FPS 秒，
 // 所以沒有顯示卡、一格要算好幾秒也一樣順。
 //
-// 用法：node tools/video.js [--stills] [--shots=1,3] [--fps=30] [--w=1920 --h=1080] [--scale=1]
+// 用法：node tools/video.js [--reel=teaser|interact] [--stills] [--shots=1,3] [--encode-only] [--jobs=4]
+//   --reel：哪一支（tools/reels/ 裡的檔名，預設 teaser）。鏡頭、天色、互動的時間點都寫在那裡
 //   --stills：每個鏡頭只拍開頭、中間、結尾三張，先看構圖（輸出在 review/video-stills/）
-//   --shots：只算某幾個鏡頭（從 1 起算），其他鏡頭沿用 tools/frames/ 裡上次算好的畫格
+//   --shots：只算某幾個鏡頭（從 1 起算），其他鏡頭沿用上次算好的畫格
+//   --encode-only：不算圖，直接用上次的畫格重新接（改淡化或環境聲時用）
+//   --jobs：同時開幾個瀏覽器（預設 CPU 核心數；沒有顯示卡時 SwiftShader 一個瀏覽器只用得到一顆核心）
 //   --scale：算圖倍率；2 = 以兩倍解析度算再縮小（反鋸齒更細，時間約四倍）
-//   沒有 --stills／--shots 時，各鏡頭同時算（一個鏡頭一個瀏覽器），算完接成 review/onsen-teaser.mp4（含環境聲）
-//   --encode-only：不算圖，直接用 tools/frames/ 裡的畫格重新接（改聲音或淡化時用）
-// 鏡頭在下面的 SHOTS；畫格存在 tools/frames/（不進版本庫）。
+//   沒有 --stills／--shots 時，一個鏡頭一個瀏覽器同時算，算完接成 review/<reel 的 out>。
+// 畫格存在 tools/frames/<reel>/（不進版本庫）。
+//
+// 兩種鏡頭：
+//   自由運鏡（有 a、b）：相機從 a 平滑移到 b（pos、look 線性內插，緩入緩出）；night 是 [起, 迄]
+//   玩家視角（有 face）：第一人稱，在 events 的時間點觸發互動；互動的動畫與視線由遊戲本身控制
+//   meteor：{ at, from, dir, dur }，在第 at 秒放出一顆指定軌跡的流星（平常的流星位置是隨機的，常落在畫面外）
+// 聲音：reel.audio.type 是 'ambient'（ffmpeg 混環境聲）或 'game'（遊戲自己的音訊程式在 OfflineAudioContext 裡算）。
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { execFileSync, spawn } = require('child_process');
-const { ROOT, openScene } = require('./browser.js');
+const { ROOT, wait, openScene } = require('./browser.js');
 
 const args = process.argv.slice(2);
 const flag = (k, d) => { const a = args.find((s) => s.startsWith(`--${k}=`)); return a ? a.split('=')[1] : d; };
+const REEL_NAME = flag('reel', 'teaser');
+const REEL = require(`./reels/${REEL_NAME}.js`);
+const SHOTS = REEL.shots, XFADE = REEL.xfade;
+const GAME_AUDIO = REEL.audio.type === 'game';
 const FPS = Number(flag('fps', 30));
 const W = Number(flag('w', 1920)), H = Number(flag('h', 1080));
 const SCALE = Number(flag('scale', 1));
+const JOBS = Number(flag('jobs', os.cpus().length));
 const STILLS = args.includes('--stills');
 const ONLY = flag('shots', '') ? flag('shots').split(',').map(Number) : null;
-const FRAMES = path.join(__dirname, 'frames');
+const FRAMES = path.join(__dirname, 'frames', REEL_NAME);
 const REVIEW = path.join(ROOT, 'review');
-const XFADE = 0.5; // 鏡頭之間的交叉淡化（秒）
-
-// 每個鏡頭：dur 秒（含與下一個鏡頭重疊的 XFADE）；相機從 a 平滑移到 b（pos、look 線性內插，緩入緩出）；
-// night 從 n[0] 走到 n[1]（0 白天、0.5 黃昏、1 夜晚）。
-// meteor：流星（只在夜晚有效）。at 第幾秒出現；from 起點的方向、dir 劃過的方向（不必正規化）；dur 持續秒數。
-//   平常流星的位置是隨機的，常落在畫面外，所以錄影時指定軌跡。
-// 方位：-z 朝北（崖下的海灣）、+z 朝南（湯屋）；池心在 (0, -1)，水面 y = -0.12；崖邊的木台在 z = -12.5～-8.5。
-const SHOTS = [
-  { // 1 白天：從貼著湯面的高度往北推、同時升起，越過崖邊的欄杆，崖下的海灣露出來
-    dur: 5 + XFADE, n: [0, 0],
-    a: { pos: [-1.0, 0.5, 2.8], look: [0, -15, -300], fov: 58 },
-    b: { pos: [-0.3, 4.2, -6.5], look: [0, -62, -300], fov: 58 },
-  },
-  { // 2 湯屋：從池的北側看湯屋，橫移的同時由白天經黃昏轉為夜晚，窗光與燈籠亮起
-    dur: 5 + XFADE, n: [0.02, 1],
-    a: { pos: [6.5, 2.3, -6.5], look: [-4.5, 3.6, 12], fov: 50 },
-    b: { pos: [2.5, 2.1, -7.8], look: [-4.5, 3.6, 12], fov: 50 },
-  },
-  { // 3 夜晚：站在崖邊看沿岸燈火，慢慢仰起看銀河，途中劃過一顆流星
-    dur: 5, n: [1, 1], meteor: { at: 2.6, from: [-0.42, 0.5, -0.76], dir: [0.75, -0.45, 0.1], dur: 1.0 },
-    a: { pos: [0.6, 2.5, -10.4], look: [0, -40, -300], fov: 55 },
-    b: { pos: [0.2, 2.5, -11.0], look: [-15, 70, -300], fov: 55 },
-  },
-];
+const SR = 48000;
+const shotDir = (i) => path.join(FRAMES, `shot${i + 1}`);
 
 const ease = (x) => x * x * (3 - 2 * x);
 const lerp = (a, b, s) => a.map((v, i) => v + (b[i] - v) * s);
 function camAt(shot, s) {
+  if (!shot.a) return null; // 玩家視角
   const k = ease(s);
   return { pos: lerp(shot.a.pos, shot.b.pos, k), look: lerp(shot.a.look, shot.b.look, k), fov: shot.a.fov + (shot.b.fov - shot.a.fov) * k };
 }
+const nightAt = (shot, s) => (Array.isArray(shot.n) ? shot.n[0] + (shot.n[1] - shot.n[0]) * ease(s) : shot.n);
 
 const HIDE_UI = `#topright, #helpbtn, #resume, #hint, #viewcap, #fade, #help, #err { display: none !important; }`;
 
+// 在頁面程式執行前把 AudioContext 換成 OfflineAudioContext：audio.js 不必改，所有聲音照常排程，
+// 只是時間（currentTime）改成影片時間，錄完再一次算出整段。聽者的位置原本是直接寫 .value，
+// 改成在當下的影片時間排一個值，方位才會跟著鏡頭走。
+function audioShim(len) {
+  const Real = window.OfflineAudioContext;
+  const film = (window.__film = { ctx: null, base: 0 });
+  const now = () => Math.max(0, window.__onsen ? window.__onsen.G.uTime.value - film.base : 0);
+  window.AudioContext = function () {
+    const real = new Real(2, Math.round(48000 * len), 48000);
+    film.ctx = real;
+    film.base = window.__onsen ? window.__onsen.G.uTime.value : 0;
+    const param = (p) => ({ get value() { return p.value; }, set value(v) { p.setValueAtTime(v, now()); } });
+    const listener = {};
+    for (const k of ['positionX', 'positionY', 'positionZ', 'forwardX', 'forwardY', 'forwardZ', 'upX', 'upY', 'upZ']) listener[k] = param(real.listener[k]);
+    return new Proxy(real, {
+      get(t, k) {
+        if (k === 'currentTime') return now();
+        if (k === 'listener') return listener;
+        if (k === '__real') return t;
+        const v = Reflect.get(t, k);
+        return typeof v === 'function' ? v.bind(t) : v;
+      },
+    });
+  };
+  // 這兩種節點是用 new 建的，要拿到真正的 context
+  for (const N of ['PannerNode', 'DynamicsCompressorNode']) {
+    window[N] = new Proxy(window[N], { construct(T, a) { if (a[0] && a[0].__real) a[0] = a[0].__real; return new T(...a); } });
+  }
+  film.now = now;
+}
+
+// setTimeout 改成依影片時間（G.uTime）計時：互動裡有「坐下 0.65 秒後腳入水」這類延遲，
+// 用真實時間的話，算圖一格好幾秒，動作會提早出現。到期的在每一格畫完後執行（晚一格，看不出來）。
+async function virtualTimers(page) {
+  await page.evaluate(() => {
+    const o = window.__onsen, q = [], now = () => o.G.uTime.value;
+    window.setTimeout = (fn, ms = 0, ...a) => { q.push({ at: now() + ms / 1000, fn: () => fn(...a) }); return q.length; };
+    const step = o.step;
+    o.step = (...a) => {
+      step(...a);
+      for (const e of q) if (e.fn && e.at <= now() + 1e-6) { const f = e.fn; e.fn = null; f(); }
+    };
+  });
+}
+
+// 玩家視角的鏡頭開始前：從上一個互動起身、站到目標旁邊
+async function standBy(page, shot) {
+  await page.evaluate((spec) => {
+    const o = window.__onsen, p = o.player, it = o.interact;
+    if (it.mode) it.trigger('stand');
+    p.anchor = null; p.eyeTarget = null; p.frozen = false; p.enabled = true;
+    p.vel.set(0, 0); p.keys.clear();
+    o.camera.fov = 68; o.camera.updateProjectionMatrix();
+    const t = it.targets.find((x) => x.id === spec.target);
+    const tp = typeof t.pos === 'function' ? t.pos(o.camera.position) : t.pos;
+    p.pos.x = tp.x + spec.off[0]; p.pos.z = tp.z + spec.off[1];
+  }, shot.face);
+}
+// 看著目標（等視線高度穩定之後再算）
+async function faceTarget(page, shot) {
+  await page.evaluate((spec) => {
+    const o = window.__onsen, p = o.player, c = o.camera.position;
+    const t = o.interact.targets.find((x) => x.id === spec.target);
+    const tp = typeof t.pos === 'function' ? t.pos(c) : t.pos;
+    const dx = tp.x - c.x, dy = tp.y - c.y, dz = tp.z - c.z;
+    p.yaw = Math.atan2(-dx, -dz);
+    p.pitch = Math.atan2(dy, Math.hypot(dx, dz)) + (spec.pitch || 0);
+    if (spec.glow === false) p.enabled = false; // 不判定注視：觸發前也不發亮
+  }, shot.face);
+}
+
 async function render() {
-  const scene = await openScene({ w: W, h: H, scale: SCALE });
+  const todo = SHOTS.map((_, i) => i).filter((i) => !ONLY || ONLY.includes(i + 1));
+  // 離線音訊的長度：所有要算的鏡頭加上空跑與載入的時間，留寬一點
+  const audioLen = 20 + todo.reduce((a, i) => a + SHOTS[i].dur + 2, 0);
+  const scene = await openScene({ w: W, h: H, scale: SCALE, init: GAME_AUDIO && !STILLS ? audioShim : undefined, initArg: audioLen });
   const { page } = scene;
+  const segs = []; // [鏡頭, 起始的影片時間, 長度]
   try {
     await page.addStyleTag({ content: HIDE_UI });
     await page.click('#start');
-    // 錄影時關掉玩家：不移動、也不判定注視（可互動物件不會發亮）
-    await page.evaluate(() => { const o = window.__onsen; o.player.enabled = false; });
+    await page.evaluate(() => window.__onsen.step(0, null, 0, false)); // 先停住自動的主迴圈
+    await virtualTimers(page);
+    if (GAME_AUDIO && !STILLS) {
+      // 等所有音檔解碼完（環境聲的循環在載入時就從影片時間 0 開始排）
+      const want = fs.readdirSync(path.join(ROOT, 'audio')).filter((f) => f.endsWith('.m4a')).length;
+      for (let i = 0; i < 120 && (await page.evaluate(() => window.__onsen.audio.loaded.length)) < want; i++) await wait(500);
+    }
     const dt = 1 / FPS;
-    for (let si = 0; si < SHOTS.length; si++) {
-      if (ONLY && !ONLY.includes(si + 1)) continue;
+    for (const si of todo) {
       const shot = SHOTS[si];
       const n = Math.round(shot.dur * FPS);
-      const dir = STILLS ? path.join(REVIEW, 'video-stills') : path.join(FRAMES, `shot${si + 1}`);
+      const dir = STILLS ? path.join(REVIEW, 'video-stills') : shotDir(si);
       if (!STILLS) fs.rmSync(dir, { recursive: true, force: true });
       fs.mkdirSync(dir, { recursive: true });
-      // 先空跑一秒讓燈光的淡入淡出、漣漪等狀態穩定下來
-      for (let i = 0; i < 10; i++) {
-        await page.evaluate((cam, night) => window.__onsen.step(0.1, cam, night), camAt(shot, 0), shot.n[0]);
+      const stepArgs = (s, draw) => [camAt(shot, s), nightAt(shot, s), draw];
+      if (shot.face) await standBy(page, shot);
+      else await page.evaluate(() => { window.__onsen.player.enabled = false; }); // 不判定注視：物件不會發亮
+      // 先空跑一秒（不畫），讓燈光的淡入淡出、視線高度、上一個互動的收尾等穩定下來
+      for (let i = 0; i < 10; i++) await page.evaluate((a) => window.__onsen.step(0.1, ...a), stepArgs(0, false));
+      if (shot.face) {
+        await faceTarget(page, shot);
+        await page.evaluate((a) => window.__onsen.step(0, ...a), stepArgs(0, false));
       }
       // 流星的等待時間設得很長，到了指定的格再手動放出來
       if (shot.meteor) await page.evaluate(() => { window.__onsen.sky.meteor.wait = 1e9; });
       const meteorFrame = shot.meteor ? Math.round(shot.meteor.at * FPS) : -1;
-      const want = STILLS ? new Set([0, Math.floor(n / 2), n - 1]) : null;
+      const events = new Map((shot.events || []).map(([t, what]) => [Math.round(t * FPS), what]));
+      const want = !STILLS ? null : new Set(shot.stills ? shot.stills.map((t) => Math.round(t * FPS)) : [0, Math.floor(n / 2), n - 1]);
       const t0 = Date.now();
-      let prev = -1;
       for (let f = 0; f < n; f++) {
-        if (want && !want.has(f)) continue; // 靜態圖：中間的格不算，時間直接跳過去
         const s = n > 1 ? f / (n - 1) : 0;
-        const night = shot.n[0] + (shot.n[1] - shot.n[0]) * ease(s);
         if (f === meteorFrame) await page.evaluate(() => { window.__onsen.sky.meteor.wait = 0; });
-        await page.evaluate((cam, night, dt) => window.__onsen.step(dt, cam, night), camAt(shot, s), night, dt * (f - prev));
+        if (events.has(f)) {
+          await page.evaluate((what) => {
+            const o = window.__onsen; // eslint-disable-line no-unused-vars
+            if (/[(.=]/.test(what)) eval(what);
+            else {
+              o.interact.trigger(what);
+              o.player.enabled = false; // 觸發之後不再判定注視：互動結束時物件不會又亮起來
+            }
+          }, events.get(f));
+        }
+        const draw = !want || want.has(f); // 靜態圖：中間的格照樣推進、只是不畫
+        await page.evaluate((dt, a) => window.__onsen.step(dt, ...a), f === 0 ? 0 : dt, stepArgs(s, draw));
         // sky.js 在放出流星的那一格決定隨機的軌跡（這一格還沒畫在正確位置），立刻換成指定的軌跡
         if (f === meteorFrame) {
           await page.evaluate((mt) => {
@@ -101,62 +188,107 @@ async function render() {
             m.dur = mt.dur;
           }, shot.meteor);
         }
-        prev = f;
-        const file = path.join(dir, STILLS ? `shot${si + 1}-${String(f).padStart(3, '0')}.jpg` : `${String(f).padStart(4, '0')}.jpg`);
+        if (f === 0 && GAME_AUDIO && !STILLS) segs.push([si, await page.evaluate(() => window.__film.now()), n / FPS]);
+        if (!draw) continue;
+        const file = path.join(dir, STILLS ? `${REEL_NAME}${si + 1}-${String(f).padStart(3, '0')}.jpg` : `${String(f).padStart(4, '0')}.jpg`);
         await page.screenshot({ path: file, type: 'jpeg', quality: 95 });
         if (!STILLS && f % 15 === 0) {
           const per = (Date.now() - t0) / (f + 1) / 1000;
-          console.log(`shot ${si + 1}: ${f + 1}/${n}  ${per.toFixed(1)} s/格，剩約 ${Math.round(per * (n - f - 1) / 60)} 分`);
+          console.log(`${REEL_NAME} shot ${si + 1}: ${f + 1}/${n}  ${per.toFixed(1)} s/格，剩約 ${Math.round(per * (n - f - 1) / 60)} 分`);
         }
       }
-      console.log(`shot ${si + 1} 完成`);
+      console.log(`${REEL_NAME} shot ${si + 1} 完成`);
     }
+    if (segs.length) await saveAudio(page, segs);
   } finally {
     await scene.close();
   }
 }
 
-// 把各鏡頭接起來（交叉淡化），配上環境聲：白天流水＋鳥鳴、夜晚流水＋蟲鳴，跟著每格的 night 值換。
+// 算出離線音訊，切出每個鏡頭那一段存成 wav（tools/frames/<reel>/shotN.wav）
+async function saveAudio(page, segs) {
+  const pcm = await page.evaluate(async (segs, sr) => {
+    const buf = await window.__film.ctx.startRendering();
+    const L = buf.getChannelData(0), R = buf.getChannelData(1);
+    return segs.map(([, t0, len]) => {
+      const a = Math.round(t0 * sr), n = Math.round(len * sr), out = new Int16Array(n * 2);
+      for (let i = 0; i < n; i++) {
+        out[i * 2] = Math.max(-1, Math.min(1, L[a + i] || 0)) * 32767;
+        out[i * 2 + 1] = Math.max(-1, Math.min(1, R[a + i] || 0)) * 32767;
+      }
+      const bytes = new Uint8Array(out.buffer);
+      let s = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+      return btoa(s);
+    });
+  }, segs, SR);
+  segs.forEach(([si], k) => {
+    const data = Buffer.from(pcm[k], 'base64');
+    const h = Buffer.alloc(44);
+    h.write('RIFF', 0); h.writeUInt32LE(36 + data.length, 4); h.write('WAVE', 8);
+    h.write('fmt ', 12); h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(2, 22);
+    h.writeUInt32LE(SR, 24); h.writeUInt32LE(SR * 4, 28); h.writeUInt16LE(4, 32); h.writeUInt16LE(16, 34);
+    h.write('data', 36); h.writeUInt32LE(data.length, 40);
+    fs.writeFileSync(path.join(shotDir(si), 'audio.wav'), Buffer.concat([h, data]));
+  });
+}
+
+// 把各鏡頭接起來（交叉淡化），頭尾淡入淡出，配上聲音
 function encode() {
   const ff = ['-y'];
-  SHOTS.forEach((_, i) => ff.push('-framerate', String(FPS), '-i', path.join(FRAMES, `shot${i + 1}`, '%04d.jpg')));
+  SHOTS.forEach((_, i) => ff.push('-framerate', String(FPS), '-i', path.join(shotDir(i), '%04d.jpg')));
   const total = SHOTS.reduce((a, s) => a + s.dur, 0) - XFADE * (SHOTS.length - 1);
-  const A = (name) => path.join(ROOT, 'audio', `${name}.m4a`);
-  ['stream', 'birds', 'crickets'].forEach((name) => ff.push('-stream_loop', '-1', '-i', A(name)));
-  // 影片：依序 xfade
+  const k = SHOTS.length;
   let v = '', last = '[0:v]', offset = 0;
-  for (let i = 1; i < SHOTS.length; i++) {
+  for (let i = 1; i < k; i++) {
     offset += SHOTS[i - 1].dur - XFADE;
-    const out = i === SHOTS.length - 1 ? '[v]' : `[x${i}]`;
+    const out = i === k - 1 ? '[v]' : `[x${i}]`;
     v += `${last}[${i}:v]xfade=transition=fade:duration=${XFADE}:offset=${offset.toFixed(3)}${out};`;
     last = out;
   }
-  // 聲音：鳥鳴在第二個鏡頭的日夜轉換中淡出、蟲鳴淡入（時間點對應 night 走到黃昏前後）
-  const s2 = SHOTS[0].dur - XFADE, swap = s2 + SHOTS[1].dur * 0.5;
-  const k = SHOTS.length;
-  const a = `[${k}:a]volume=0.8[st];`
-    + `[${k + 1}:a]volume='0.5*clip((${swap.toFixed(2)}-t)/1.5,0,1)':eval=frame[bd];`
-    + `[${k + 2}:a]volume='0.35*clip((t-${(swap - 0.5).toFixed(2)})/1.5,0,1)':eval=frame[cr];`
-    + `[st][bd][cr]amix=inputs=3:normalize=0,afade=t=in:d=0.6,afade=t=out:st=${(total - 1).toFixed(2)}:d=1[a]`;
-  // 影片頭尾也淡入淡出
-  const vf = `${v}${SHOTS.length > 1 ? '[v]' : '[0:v]'}fade=t=in:d=0.4,fade=t=out:st=${(total - 0.8).toFixed(2)}:d=0.8,format=yuv420p[vo]`;
-  const out = path.join(REVIEW, 'onsen-teaser.mp4');
+  const tail = `afade=t=in:d=0.4,afade=t=out:st=${(total - 1).toFixed(2)}:d=1[a]`;
+  let a;
+  if (GAME_AUDIO) {
+    // 遊戲錄下的聲音：每個鏡頭一段，跟畫面一樣交叉淡化
+    SHOTS.forEach((_, i) => ff.push('-i', path.join(shotDir(i), 'audio.wav')));
+    a = '';
+    let al = `[${k}:a]`;
+    for (let i = 1; i < k; i++) {
+      const out = `[ax${i}]`;
+      a += `${al}[${k + i}:a]acrossfade=d=${XFADE}:c1=tri:c2=tri${out};`;
+      al = out;
+    }
+    a += `${al}${tail}`;
+  } else {
+    // 環境聲：流水全程，鳥鳴在 swap 秒前後淡出、蟲鳴淡入
+    const A = (name) => path.join(ROOT, 'audio', `${name}.m4a`);
+    ['stream', 'birds', 'crickets'].forEach((name) => ff.push('-stream_loop', '-1', '-i', A(name)));
+    const swap = REEL.audio.swap;
+    a = `[${k}:a]volume=0.8[st];`
+      + `[${k + 1}:a]volume='0.5*clip((${swap.toFixed(2)}-t)/1.5,0,1)':eval=frame[bd];`
+      + `[${k + 2}:a]volume='0.35*clip((t-${(swap - 0.5).toFixed(2)})/1.5,0,1)':eval=frame[cr];`
+      + `[st][bd][cr]amix=inputs=3:normalize=0,${tail}`;
+  }
+  const scale = SCALE !== 1 ? `scale=${W}:${H}:flags=lanczos,` : ''; // 以兩倍算圖時縮回 1920×1080
+  const vf = `${v}${k > 1 ? '[v]' : '[0:v]'}fade=t=in:d=0.4,fade=t=out:st=${(total - 0.8).toFixed(2)}:d=0.8,${scale}format=yuv420p[vo]`;
+  const out = path.join(REVIEW, REEL.out);
   ff.push('-filter_complex', `${vf};${a}`, '-map', '[vo]', '-map', '[a]', '-t', total.toFixed(3),
     '-c:v', 'libx264', '-preset', 'slow', '-crf', '19', '-profile:v', 'high', '-pix_fmt', 'yuv420p',
     '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', out);
-  // 以兩倍算圖時縮回 1920×1080
-  if (SCALE !== 1) ff.splice(ff.indexOf('-filter_complex') + 1, 1, `${vf.replace('format=yuv420p', `scale=${W}:${H}:flags=lanczos,format=yuv420p`)};${a}`);
   execFileSync('ffmpeg', ff, { stdio: ['ignore', 'ignore', 'inherit'] });
   console.log('saved', out);
 }
 
-// 正式算圖：每個鏡頭各開一個瀏覽器同時算（沒有顯示卡時 SwiftShader 只用得到一顆核心）。
-// 鏡頭內的時間要連續（流星、燈光淡入都靠累積的時間），所以只按鏡頭分，不把一個鏡頭切開。
-function renderParallel() {
-  return Promise.all(SHOTS.map((_, i) => new Promise((resolve, reject) => {
+// 正式算圖：一個鏡頭一個瀏覽器，最多同時 JOBS 個。
+// 鏡頭內的時間要連續（流星、燈光淡入、互動動畫都靠累積的時間），所以只按鏡頭分，不把一個鏡頭切開。
+async function renderParallel() {
+  const queue = SHOTS.map((_, i) => i);
+  const run = (i) => new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [__filename, `--shots=${i + 1}`, '--no-encode', ...args.filter((a) => !a.startsWith('--shots='))], { stdio: 'inherit' });
     child.on('exit', (code) => (code ? reject(new Error(`shot ${i + 1} exited with ${code}`)) : resolve()));
-  })));
+  });
+  const worker = async () => { while (queue.length) await run(queue.shift()); };
+  await Promise.all(Array.from({ length: Math.min(JOBS, SHOTS.length) }, worker));
 }
 
 (async () => {
